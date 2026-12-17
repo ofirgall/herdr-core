@@ -554,6 +554,9 @@ Options:
       --cwd <CWD>
           The folder to run it in (absolute; default: the program's own folder)
 
+      --session <AGENT:ID>
+          The conversation this runs, as <agent>:<id> (claude:abc). Without it core reads it from known resume commands (claude --resume, codex resume, pi --session)
+
   -h, --help
           Print help (see a summary with '-h')
 ```
