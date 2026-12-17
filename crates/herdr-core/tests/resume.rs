@@ -22,12 +22,15 @@ report() {
 arm() {
     name=fixture-resume
     if [ "$1" = missing-exe ]; then name=fixture-missing; fi
-    report "argv=$(encode "$name"),$(encode resumed),$(encode "two words"),$(encode "a'\"b"),$(encode '$(echo unexpected)'),:cwd=$(encode "$RESUME_CWD")"
+    report "argv=$(encode "$name"),$(encode resumed),$(encode "two words"),$(encode "a'\"b"),$(encode '$(echo unexpected)'),:cwd=$(encode "$RESUME_CWD")${SESSION_REPORT:+:session=$(encode "$SESSION_REPORT")}"
 }
 
 case "$1" in
     resumed)
         shift
+        # A test holds the resumed program back to look at the terminal before it reports again.
+        while [ -f "${RESUME_HOLD:-/nonexistent}" ]; do sleep 0.03; done
+        if [ -n "${SESSION_REPORT:-}" ]; then SESSION_REPORT=claude:b; fi
         if [ -r /proc/$$/status ]; then
             while read -r key value; do
                 if [ "$key" = SigIgn: ]; then printf '%s\n' "$value" > "$RESUME_PROOF.sigign"; break; fi
@@ -44,9 +47,19 @@ case "$1" in
         # without a controlling terminal (Claude Code runs hooks detached): hc writes to the
         # owner's. (The owner here is /bin/bash, whose environment macOS hides, so the token
         # stays; reading it from the owner is a unit test in resume/report.rs.)
-        perl -MPOSIX -e 'POSIX::setsid() or die "setsid: $!"; exec @ARGV' sh -c '"$HC" resume report --owner "$OWNER" --cwd "$RESUME_CWD" -- "$@"' sh \
+        perl -MPOSIX -e 'POSIX::setsid() or die "setsid: $!"; exec @ARGV' sh -c '"$HC" resume report ${SESSION_REPORT:+--session "$SESSION_REPORT"} --owner "$OWNER" --cwd "$RESUME_CWD" -- "$@"' sh \
             fixture-resume resumed "two words" "a'\"b" '$(echo unexpected)' '' | cat
         echo REPORT_WRITTEN
+        read -r line || :
+        ;;
+    sessions)
+        printf '%s' "$OSC7577_TOKEN" > "$RESUME_INITIAL"
+        SESSION_REPORT=claude:a arm normal
+        echo REPORT_WRITTEN
+        while [ ! -f "$RESUME_TRIGGER" ]; do sleep 0.03; done
+        SESSION_REPORT=claude:b arm normal
+        while [ ! -f "$RESUME_TRIGGER2" ]; do sleep 0.03; done
+        report clear=1
         read -r line || :
         ;;
     *)
@@ -93,6 +106,8 @@ impl Fixture {
             ("RESUME_INITIAL", root.join("initial")),
             ("RESUME_TRIGGER", root.join("trigger")),
             ("RESUME_CLEARED", root.join("cleared")),
+            ("RESUME_TRIGGER2", root.join("trigger2")),
+            ("RESUME_HOLD", root.join("hold")),
             ("ENV", root.join("sh-profile")),
             ("ZDOTDIR", root.clone()),
             ("HC_FOREGROUND_MS", PathBuf::from("30")),
@@ -559,11 +574,127 @@ fn resume_reports_do_nothing_outside_a_kept_terminal_and_refuse_bad_commands() {
         vec!["resume", "report", "--", "-x"],
         vec!["resume", "report", "--", "./x"],
         vec!["resume", "report", "--cwd", "rel", "--", "x"],
+        vec!["resume", "report", "--session", "claude", "--", "claude", "--resume", "abc"],
+        vec!["resume", "report", "--session", ":abc", "--", "x"],
+        vec!["resume", "report", "--session", "claude:", "--", "x"],
     ] {
         let out = quiet_run(&s, false, &args);
         assert!(!out.status.success(), "{args:?}");
         assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+        if args.contains(&"--session") {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("<agent>:<id>"), "{args:?}");
+        }
     }
     let many: Vec<_> = ["resume", "report", "--"].into_iter().chain(std::iter::repeat_n("a", 65)).collect();
     assert!(!quiet_run(&s, false, &many).status.success());
+}
+
+fn session_of(s: &Session, t: &str) -> Value {
+    get(s, t).get("session").cloned().unwrap_or(Value::Null)
+}
+
+#[test]
+fn a_reported_session_is_public_follows_newer_reports_and_goes_with_a_clear() {
+    use serde_json::json;
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    let t = f.start("sessions", false);
+    wait_until("first session", || session_of(s, &t) == json!({"agent": "claude", "id": "a"}));
+    let plain = run(s, &["sh", "-c", "sleep 100"]);
+    assert!(get(s, &plain).get("session").is_none(), "a terminal that never reported has none");
+
+    let mut conn = s.connect();
+    conn.call(1, "events.subscribe", json!({"terminal": t}));
+    let mut next = |data: Value| {
+        let event = next_event(&mut conn, |m| m["params"]["type"] == "session");
+        assert_eq!(event["params"]["terminal"], t.as_str());
+        assert_eq!(event["params"]["data"], data);
+    };
+    fs::write(s.root.join("trigger"), b"").unwrap();
+    next(json!({"session": {"agent": "claude", "id": "b"}}));
+    assert_eq!(session_of(s, &t), json!({"agent": "claude", "id": "b"}));
+    fs::write(s.root.join("trigger2"), b"").unwrap();
+    next(json!({"session": null}));
+    assert!(get(s, &t).get("session").is_none(), "hc resume clear removes it");
+    let _ = s.hc(&["kill", &plain]);
+}
+
+#[test]
+fn the_session_is_public_but_never_its_command_or_token() {
+    use serde_json::json;
+    if !can_resume() {
+        return;
+    }
+    let mut f = Fixture::new(bash());
+    f.session.env.push(("SESSION_REPORT".into(), "claude:abc".into()));
+    let Some(t) = f.start_via_hc() else { return };
+    let s = &f.session;
+    wait_until("session from hc resume report --session", || {
+        session_of(s, &t) == json!({"agent": "claude", "id": "abc"})
+    });
+    let token = f.reg_record(&t)["resume"]["token"].as_str().unwrap().to_owned();
+    for out in [s.hc(&["get", &t]), s.hc(&["ls"])] {
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(out.contains("abc"), "{out}");
+        assert!(!out.contains(&token) && !out.contains("unexpected") && !out.contains("two words"), "{out}");
+    }
+}
+
+#[test]
+fn a_recovered_terminal_keeps_its_session_until_the_resumed_program_reports() {
+    use serde_json::json;
+    if !can_resume() {
+        return;
+    }
+    let mut f = Fixture::new(bash());
+    f.session.env.push(("SESSION_REPORT".into(), "claude:a".into()));
+    let s = &f.session;
+    let t = f.start("normal", false);
+    wait_until("saved command", || f.has_word(&t));
+    assert_eq!(session_of(s, &t), json!({"agent": "claude", "id": "a"}));
+    fs::write(s.root.join("hold"), b"").unwrap();
+    f.holder_loss(&t);
+    assert_eq!(session_of(s, &t), json!({"agent": "claude", "id": "a"}), "right after recovery");
+    assert_eq!(f.reg_record(&t)["session"], json!({"agent": "claude", "id": "a"}), "and saved");
+    s.json(&["server", "restart"]);
+    assert_eq!(session_of(s, &t), json!({"agent": "claude", "id": "a"}), "also after a core restart");
+    fs::remove_file(s.root.join("hold")).unwrap();
+    wait_until("the resumed program reports", || session_of(s, &t) == json!({"agent": "claude", "id": "b"}));
+}
+
+#[test]
+fn a_terminal_that_falls_back_to_a_shell_has_no_session() {
+    use serde_json::json;
+    if !can_resume() {
+        return;
+    }
+    let mut f = Fixture::new(bash());
+    f.session.env.push(("SESSION_REPORT".into(), "claude:a".into()));
+    let s = &f.session;
+    let t = f.start("normal", false);
+    wait_until("saved command", || f.has_word(&t));
+    assert_eq!(session_of(s, &t), json!({"agent": "claude", "id": "a"}));
+    fs::remove_dir(&f.cwd).unwrap();
+    f.holder_loss(&t);
+    f.verify_shell(&t);
+    assert!(get(s, &t).get("session").is_none());
+}
+
+#[test]
+fn the_session_ends_with_its_program_after_the_exit_grace() {
+    use serde_json::json;
+    if !can_resume() {
+        return;
+    }
+    let mut f = Fixture::new(bash());
+    f.session.env.push(("SESSION_REPORT".into(), "claude:a".into()));
+    let s = &f.session;
+    let t = f.start("normal", false);
+    wait_until("session", || session_of(s, &t) == json!({"agent": "claude", "id": "a"}));
+    s.json(&["keys", &t, "enter"]);
+    wait_until("the shell stays, the session goes", || get(s, &t).get("session").is_none());
+    assert_eq!(get(s, &t)["state"], "live");
 }

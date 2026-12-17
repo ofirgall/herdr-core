@@ -1483,6 +1483,17 @@
             "description": "\"exact\", or \"inexact\" after a core crash (older history may be missing).",
             "type": "string"
           },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Session"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which agent conversation runs in it (from its resume reports), if core knows. Public: it is only an id."
+          },
           "signal": {
             "format": "int32",
             "type": [
@@ -1609,6 +1620,22 @@
         },
         "required": [
           "turn"
+        ],
+        "type": "object"
+      },
+      "Session": {
+        "description": "`{agent, id}`: `claude:abc`.",
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "id"
         ],
         "type": "object"
       },
@@ -1980,6 +2007,17 @@
           "screen": {
             "description": "\"exact\", or \"inexact\" after a core crash (older history may be missing).",
             "type": "string"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Session"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which agent conversation runs in it (from its resume reports), if core knows. Public: it is only an id."
           },
           "signal": {
             "format": "int32",

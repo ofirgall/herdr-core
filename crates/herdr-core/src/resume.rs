@@ -2,12 +2,14 @@
 mod launch;
 mod protocol;
 mod report;
+mod session;
 
 pub(crate) use launch::{helper, remove_launch};
 pub(crate) use protocol::Action;
 use protocol::Stream;
 pub(crate) use protocol::command as command_word;
 pub(crate) use report::{frame as report_frame, owner as report_owner};
+pub use session::Session;
 
 use crate::platform::{self, ProcessState};
 use crate::runtime::{Core, State};
@@ -75,7 +77,13 @@ struct Record {
     reported_cwd: Option<String>,
     owner_cwd: Option<String>,
     gone_since: Option<u64>,
+    /// Reported with `--session`, else read from a known resume command.
+    #[serde(default)]
+    session: Option<Session>,
 }
+
+/// A report's owner: who it is, what is above it up to the terminal's root, its folder and its program's name.
+type Found = (Identity, Vec<Identity>, Option<String>, Option<String>);
 
 impl Resume {
     pub(crate) fn new(state: &std::path::Path) -> Option<Self> {
@@ -110,7 +118,7 @@ impl Resume {
         self.stream = Stream::at(raw_offset);
     }
 
-    fn owner(&self, pid: u32) -> Option<(Identity, Vec<Identity>, Option<String>)> {
+    fn owner(&self, pid: u32) -> Option<Found> {
         let root = self.root?;
         let ProcessState::Alive(owner) = platform::resume_process(pid) else { return None };
         if owner.user != self.user {
@@ -132,7 +140,8 @@ impl Resume {
             p = &parent;
         }
         let cwd = crate::foreground::process_cwd(pid as i32);
-        Some((owner.identity, ancestors, cwd))
+        let name = platform::process_launch_name(pid).or_else(|| platform::process_exe_name(pid));
+        Some((owner.identity, ancestors, cwd, name))
     }
 
     fn apply(
@@ -140,7 +149,7 @@ impl Resume {
         offset: u64,
         report: protocol::Report,
         now: u64,
-        find_owner: impl FnOnce(&Self, u32) -> Option<(Identity, Vec<Identity>, Option<String>)>,
+        find_owner: impl FnOnce(&Self, u32) -> Option<Found>,
     ) -> bool {
         let len = self.words.len();
         self.words.retain(|_, word| word.record.is_some() || now.saturating_sub(word.time) <= 60);
@@ -151,10 +160,11 @@ impl Resume {
         }
         let clear = matches!(report.action, Some(protocol::Action::Clear));
         let record = match report.action {
-            Some(protocol::Action::Set { argv, cwd }) => {
-                find_owner(self, report.pid).map(|(owner, ancestors, owner_cwd)| Record {
+            Some(protocol::Action::Set { argv, cwd, session }) => {
+                find_owner(self, report.pid).map(|(owner, ancestors, owner_cwd, name)| Record {
                     owner,
                     ancestors,
+                    session: session.or_else(|| session::derive(&argv, name.as_deref())),
                     argv,
                     reported_cwd: cwd,
                     owner_cwd,
@@ -184,6 +194,11 @@ impl Resume {
             .filter(|(_, r)| !records().any(|(_, ancestor)| r.ancestors.contains(&ancestor.owner)))
             .max_by_key(|(offset, _)| *offset)
             .map(|(_, record)| record)
+    }
+
+    /// The conversation the chosen record runs, if it names one.
+    pub(crate) fn session(&self) -> Option<Session> {
+        self.choice()?.session.clone()
     }
 
     /// What recovery would run: the chosen record, unless its owner is still alive or the user changed.
@@ -230,6 +245,18 @@ impl Resume {
 }
 
 impl Core {
+    /// Make the terminal's public `session` the one its chosen resume record runs; tell subscribers of a change.
+    fn sync_session(&self, st: &mut State, id: u32) {
+        let Some(t) = st.reg.terminals.get_mut(&id) else { return };
+        let now = t.resume.as_ref().and_then(Resume::session);
+        if t.session == now {
+            return;
+        }
+        let was = t.clone();
+        t.session = now.clone();
+        self.emit_from(st, "session", id, serde_json::json!({"session": now}), Some(&was));
+    }
+
     pub(crate) fn resume_output(&self, st: &mut State, id: u32, bytes: &[u8], now: u64) {
         let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live() && !st.killing.contains(&id)) else {
             return;
@@ -249,6 +276,7 @@ impl Core {
             }
         }
         if changed {
+            self.sync_session(st, id);
             self.save(st);
         }
     }
@@ -293,6 +321,7 @@ impl Core {
             changed |= resume.check_exit(owner, gone, now);
         }
         if changed {
+            self.sync_session(&mut st, id);
             self.save(&st);
         }
     }
@@ -320,8 +349,10 @@ mod tests {
     }
 
     fn set(state: &mut Resume, offset: u64, time: u64, owner: Identity, ancestors: &[Identity]) -> bool {
-        let action = Some(Action::Set { argv: vec!["private-command".into()], cwd: None });
-        state.apply(offset, Report { pid: owner.pid, time, action }, 60, |_, _| Some((owner, ancestors.to_vec(), None)))
+        let action = Some(Action::Set { argv: vec!["private-command".into()], cwd: None, session: None });
+        state.apply(offset, Report { pid: owner.pid, time, action }, 60, |_, _| {
+            Some((owner, ancestors.to_vec(), None, None))
+        })
     }
 
     #[test]
@@ -366,8 +397,54 @@ mod tests {
         assert!(s.choice().is_none());
     }
 
+    fn report(argv: &[&str], session: Option<&str>) -> Report {
+        let argv = argv.iter().map(|w| w.to_string()).collect();
+        let session = session.map(|s| s.parse().unwrap());
+        Report { pid: 1, time: 60, action: Some(Action::Set { argv, cwd: None, session }) }
+    }
+
+    #[test]
+    fn a_record_has_the_reported_session_else_the_one_its_command_derives() {
+        let name = |name: &str| Some((owner(1, 1), vec![], None, Some(name.to_string())));
+        let session = |s: &mut Resume, offset, report, found| {
+            assert!(s.apply(offset, report, 60, |_, _| found));
+            s.session().map(|s| s.to_string())
+        };
+        let mut s = state();
+        let wrapped = report(&["cswap", "run", "me@x.com", "--", "--resume", "abc"], None);
+        assert_eq!(session(&mut s, 10, wrapped, name("claude")).as_deref(), Some("claude:abc"));
+        let both = report(&["codex", "resume", "y"], Some("codex:x"));
+        assert_eq!(session(&mut s, 20, both, name("codex")).as_deref(), Some("codex:x"), "explicit beats derived");
+        let none = report(&["nvim", "notes.md"], None);
+        assert_eq!(session(&mut s, 30, none, name("nvim")), None);
+    }
+
     #[test]
     fn terminal_projection_never_serializes_resume_data() {
+        let mut s = state();
+        let argv = ["private-command", "--resume", "abc"];
+        s.apply(10, report(&argv, Some("claude:abc")), 60, |_, _| {
+            Some((owner(1, 1), vec![], Some("/private/cwd".into()), None))
+        });
+        let mut reg = crate::terminals::Registry::default();
+        let id =
+            reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
+        reg.terminals.get_mut(&id).unwrap().session = s.session();
+        reg.terminals.get_mut(&id).unwrap().resume = Some(s);
+        let saved = serde_json::to_string(&reg).unwrap();
+        let reg: crate::terminals::Registry = serde_json::from_str(&saved).unwrap();
+        assert!(saved.contains("private-token") && saved.contains("private-command"));
+        let t = &reg.terminals[&id];
+        assert!(!format!("{t:?}").contains("private-token"));
+        let public = serde_json::to_value(crate::terminals::Public(t.clone())).unwrap();
+        assert_eq!(public["session"], serde_json::json!({"agent": "claude", "id": "abc"}), "only agent and id");
+        let public = public.to_string();
+        assert!(!public.contains("resume") && !public.contains("private-command") && !public.contains("private-token"));
+        assert!(!public.contains("/private/cwd") && !public.contains("--resume"));
+    }
+
+    #[test]
+    fn terminal_projection_never_serializes_resume_data_without_a_session() {
         let mut s = state();
         set(&mut s, 10, 60, owner(1, 1), &[]);
         let mut reg = crate::terminals::Registry::default();

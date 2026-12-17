@@ -160,6 +160,7 @@ mod tests {
             reported_cwd: None,
             owner_cwd: None,
             gone_since: None,
+            session: None,
         };
         let launched = |wrap: &crate::config::ResumeWrap| {
             let (name, ..) = prepare(&dir, 1, &["/bin/sh".into()], "/", &record, wrap).unwrap();

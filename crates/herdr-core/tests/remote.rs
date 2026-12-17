@@ -669,6 +669,37 @@ fn events_cover_terminals_on_other_machines() {
     next_params(&mut one, |e| e["type"] == "finished" && e["terminal"] == t.as_str());
 }
 
+/// A kept terminal that, once `go` exists, reports `codex resume z` with `--session codex:z` over OSC 7577.
+const REPORTS_A_SESSION: &str = r#"
+enc() { printf '%s' "$1" | base64 | tr -d '\r\n'; }
+while [ ! -f "$1" ]; do sleep 0.03; done
+body="pid=$$:time=$(date +%s):argv=$(enc codex),$(enc resume),$(enc z):session=$(enc codex:z)"
+mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; })
+printf '\033]7577;%s:mac=%s\033\\' "$body" "${mac%% *}"
+sleep 100
+"#;
+
+#[test]
+fn a_session_reported_on_another_machine_reaches_a_client_here() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // resume is off for root
+    }
+    let (rohan, s) = with_rohan();
+    let go = s.root.join("go");
+    let t = run(&s, &["--on", "rohan", "--keep", "--", "sh", "-c", REPORTS_A_SESSION, "sh", go.to_str().unwrap()]);
+    let mut conn = s.connect();
+    conn.call(1, "events.subscribe", json!({"terminal": t}));
+    touch(&s, "go");
+    let event = next_params(&mut conn, |e| e["type"] == "session" && e["terminal"] == t.as_str());
+    assert_eq!(event["data"], json!({"session": {"agent": "codex", "id": "z"}}));
+    let there = t.split_once('/').unwrap().1;
+    assert_eq!(get(&rohan, there)["session"], json!({"agent": "codex", "id": "z"}));
+    assert_eq!(get(&s, &t)["session"], json!({"agent": "codex", "id": "z"}), "the mirror applied it");
+    let snap = s.connect().call(1, "events.subscribe", json!({"terminal": t}));
+    assert_eq!(snap["result"]["terminals"][0]["session"], json!({"agent": "codex", "id": "z"}), "{snap}");
+    s.json(&["kill", &t]);
+}
+
 #[test]
 fn the_picker_starts_a_shell_on_another_machine() {
     let (rohan, s) = with_rohan();

@@ -10,7 +10,7 @@ pub(crate) fn frame(token: &str, pid: u32, time: u64, action: &Action) -> Result
     let mut body = format!("pid={pid}:time={time}");
     match action {
         Action::Clear => body.push_str(":clear=1"),
-        Action::Set { argv, cwd } => {
+        Action::Set { argv, cwd, session } => {
             if argv.is_empty() {
                 return Err("give the command to run again after `--`".into());
             }
@@ -30,6 +30,9 @@ pub(crate) fn frame(token: &str, pid: u32, time: u64, action: &Action) -> Result
                     return Err(format!("--cwd {dir:?}: give an absolute folder"));
                 }
                 body.push_str(&format!(":cwd={}", crate::put::encode(dir.as_bytes())));
+            }
+            if let Some(session) = session {
+                body.push_str(&format!(":session={}", crate::put::encode(session.to_string().as_bytes())));
             }
         }
     }
@@ -79,7 +82,7 @@ mod tests {
     const TOKEN: &str = "private-token";
 
     fn set(argv: &[&str], cwd: Option<&str>) -> Action {
-        Action::Set { argv: argv.iter().map(|s| s.to_string()).collect(), cwd: cwd.map(Into::into) }
+        Action::Set { argv: argv.iter().map(|s| s.to_string()).collect(), cwd: cwd.map(Into::into), session: None }
     }
 
     fn body(frame: &[u8]) -> &[u8] {
@@ -128,6 +131,22 @@ mod tests {
         let mut stream = protocol::Stream::default();
         let frame = frame(TOKEN, 1, 5, &Action::Clear).unwrap();
         assert_eq!(stream.feed(&frame).len(), 1, "core's scanner finds it");
+    }
+
+    #[test]
+    fn a_session_is_signed_into_the_report_and_older_frames_still_read() {
+        let session = Some("claude:abc".parse().unwrap());
+        let action = Action::Set { argv: vec!["claude".into(), "--resume".into(), "abc".into()], cwd: None, session };
+        let sent = frame(TOKEN, 77, 1_795_543_200, &action).unwrap();
+        let text = String::from_utf8(body(&sent).to_vec()).unwrap();
+        assert!(text.contains(":session=Y2xhdWRlOmFiYw=="), "{text}");
+        let read = |text: &str| protocol::authenticate(text.as_bytes(), TOKEN, 1_795_543_200).unwrap().action;
+        assert_eq!(read(&text), Some(action));
+        let tampered = text.replace("Y2xhdWRlOmFiYw==", "Y2xhdWRlOmV2aWw=");
+        assert!(protocol::authenticate(tampered.as_bytes(), TOKEN, 1_795_543_200).is_none(), "the MAC covers it");
+        let without = frame(TOKEN, 77, 1_795_543_200, &set(&["claude"], None)).unwrap();
+        assert!(!String::from_utf8_lossy(&without).contains("session="));
+        assert!(read(std::str::from_utf8(body(&without)).unwrap()).is_some());
     }
 
     #[test]

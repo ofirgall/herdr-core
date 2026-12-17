@@ -105,6 +105,7 @@ impl Core {
             }
         }
         let mut wait: Option<u64> = None;
+        let mut cleared = Vec::new();
         for id in ids {
             let Some(holder) = st.current() else { break };
             let instance = holder.instance.clone();
@@ -136,6 +137,11 @@ impl Core {
                 None => (None, shell.clone(), cwd),
             };
             let resuming = launch.is_some();
+            // A resumed program keeps its session until it reports; a plain shell runs none.
+            if !resuming && t.session.is_some() {
+                cleared.push(t.clone());
+                t.session = None;
+            }
             let (env, scope) = crate::api::terminal_env(&self, id, &cwd, env, resume.as_ref());
             if let Some(resume) = &mut resume {
                 resume.rearmed = resuming;
@@ -189,6 +195,9 @@ impl Core {
             if let Some(link) = st.link(id) {
                 link.send(&proto::json_frame(proto::SPAWN, id, &spawn));
             }
+        }
+        for was in cleared {
+            self.emit_from(&mut st, "session", was.id(), serde_json::json!({"session": null}), Some(&was));
         }
         wait.map(Duration::from_millis)
     }

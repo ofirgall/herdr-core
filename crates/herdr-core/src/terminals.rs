@@ -21,6 +21,9 @@ pub struct Terminal {
     /// Recover a lost terminal in place using its OSC 7577 resume command or a shell. Ordinary exits and kills are final.
     #[serde(default)]
     pub keep: bool,
+    /// Which agent conversation runs in it (from its resume reports), if core knows. Public: it is only an id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<crate::resume::Session>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_cwd: Option<String>,
     /// Only caller overrides, never the inherited core environment.
@@ -315,6 +318,7 @@ impl Registry {
                 told_parent: false,
                 scope: None,
                 resume: None,
+                session: None,
                 printed: 0,
                 full_screen: false,
                 win32_input: false,

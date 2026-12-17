@@ -143,6 +143,12 @@ fn human_folders_follow_the_foreground_but_json_keeps_the_launch_folder() {
 }
 
 #[test]
+fn the_short_record_names_the_session() {
+    let t = json!({"address": "t1", "argv": ["bash"], "cwd": "/x", "session": {"agent": "claude", "id": "abc"}});
+    assert_eq!(short(&t)["session"], json!({"agent": "claude", "id": "abc"}));
+}
+
+#[test]
 fn get_keeps_an_unsent_first_message_visible_to_people() {
     let mut t = json!({"address": "t1", "argv": ["pi"], "state": "live"});
     assert!(!describe(&t).contains("first message"));

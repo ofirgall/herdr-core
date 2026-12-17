@@ -922,6 +922,8 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "title" => set(record, &["title"]),
         "labels" => set(record, &["labels"]),
         "keep" => set(record, &["keep"]),
+        "session" if data["session"].is_null() => drop(record.as_object_mut().map(|r| r.remove("session"))),
+        "session" => set(record, &["session"]),
         "size" => set(record, &["cols", "rows"]),
         "foreground" => record["foreground"] = data.clone(),
         _ => {}

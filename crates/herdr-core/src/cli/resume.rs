@@ -29,6 +29,10 @@ pub(super) enum ResumeCmd {
         /// The folder to run it in (absolute; default: the program's own folder).
         #[arg(long)]
         cwd: Option<String>,
+        /// The conversation this runs, as <agent>:<id> (claude:abc). Without it core reads it from
+        /// known resume commands (claude --resume, codex resume, pi --session).
+        #[arg(long, value_name = "AGENT:ID")]
+        session: Option<crate::resume::Session>,
         /// The command: a plain name or absolute path, then its arguments.
         #[arg(last = true)]
         argv: Vec<String>,
@@ -43,7 +47,7 @@ pub(super) enum ResumeCmd {
 pub(super) fn run(cmd: ResumeCmd) -> Result<(), RpcError> {
     let usage = |message: String| RpcError::new("usage", message, "see `hc resume --help`");
     let (who, action) = match cmd {
-        ResumeCmd::Report { who, cwd, argv } => (who, Action::Set { argv, cwd }),
+        ResumeCmd::Report { who, cwd, session, argv } => (who, Action::Set { argv, cwd, session }),
         ResumeCmd::Clear { who } => (who, Action::Clear),
     };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());

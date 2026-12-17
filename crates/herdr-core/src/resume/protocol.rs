@@ -85,6 +85,10 @@ mod tests {
             "argv=Li9h",
             "argv=LWE=",
             "argv=Yg==:cwd=cmVs",
+            "argv=Yg==:session=Y2xhdWRl",
+            "argv=Yg==:session=OmFiYw==",
+            "argv=Yg==:session=Y2xhdWRlOg==",
+            "argv=Yg==:session=Y2xhdWRlOmE=:session=Y2xhdWRlOmE=",
             "clear=0",
             "clear=1:pid=5",
         ] {
@@ -92,7 +96,7 @@ mod tests {
         }
         assert_eq!(
             parse("argv=Yg,LA==,:unused=abc").unwrap().action,
-            Some(Action::Set { argv: vec!["b".into(), ",".into(), "".into()], cwd: None })
+            Some(Action::Set { argv: vec!["b".into(), ",".into(), "".into()], cwd: None, session: None })
         );
         assert!(parse("clear=1:pid=6").is_none());
         assert!(parse("clear=1:time=99999999999999999999999").is_none());
@@ -101,6 +105,7 @@ mod tests {
         assert_eq!(parse(&format!("{args},YQ")).unwrap().action, None);
     }
 }
+use super::session::Session;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::Path;
@@ -181,7 +186,7 @@ impl Stream {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Action {
     Clear,
-    Set { argv: Vec<String>, cwd: Option<String> },
+    Set { argv: Vec<String>, cwd: Option<String>, session: Option<Session> },
 }
 
 pub(super) struct Report {
@@ -246,9 +251,9 @@ pub(crate) fn command(text: &str) -> bool {
 }
 
 fn parse(body: &str) -> Option<Action> {
-    const KEYS: &[&str] = &["pid", "time", "mac", "argv", "cwd", "clear", "need"];
+    const KEYS: &[&str] = &["pid", "time", "mac", "argv", "cwd", "session", "clear", "need"];
     let mut keys = HashSet::from(["mac"]);
-    let (mut argv, mut cwd, mut clear) = (None, None, false);
+    let (mut argv, mut cwd, mut session, mut clear) = (None, None, None, false);
     for pair in body.split(':') {
         let (key, value) = pair.split_once('=')?;
         if key.is_empty()
@@ -273,6 +278,7 @@ fn parse(body: &str) -> Option<Action> {
                 }
                 cwd = Some(dir);
             }
+            "session" => session = Some(decode(value)?.parse::<Session>().ok()?),
             "clear" if value == "1" => clear = true,
             "clear" => return None,
             "need" if !value.split(',').all(|key| KEYS.contains(&key)) => return None,
@@ -281,7 +287,7 @@ fn parse(body: &str) -> Option<Action> {
     }
     match (clear, argv) {
         (true, None) => Some(Action::Clear),
-        (false, Some(argv)) => Some(Action::Set { argv, cwd }),
+        (false, Some(argv)) => Some(Action::Set { argv, cwd, session }),
         _ => None,
     }
 }
