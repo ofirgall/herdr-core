@@ -91,10 +91,13 @@ pub fn serve() -> io::Result<()> {
         crate::restart::discard(&core.paths);
         let kept = core.clone();
         tokio::spawn(async move {
-            kept.clone().recover_kept(true).await;
+            let mut due = kept.clone().recover_kept(true).await;
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                kept.clone().recover_kept(false).await;
+                // Resumes waiting their turn come back sooner than the usual second.
+                let second = std::time::Duration::from_secs(1);
+                tokio::time::sleep(due.map_or(second, |wait| wait.clamp(std::time::Duration::from_millis(5), second)))
+                    .await;
+                due = kept.clone().recover_kept(false).await;
             }
         });
         if let Some(jobs) = core.jobs_rx.lock().unwrap_or_else(|p| p.into_inner()).take() {

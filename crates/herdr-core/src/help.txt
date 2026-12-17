@@ -15,6 +15,8 @@ Terminals
   label <t> k=v...            set labels
   keep <t> [--off]            recover lost terminals in place (also run --keep)
                               signal death recovers too; streams end on loss, reattach
+  resume report|clear         a program says how to start it again after loss
+                              (--owner NAME, --cwd DIR, -- cmd args); silent outside a kept terminal
 
 Talk to programs
   send <t> <text>             paste text and press enter
@@ -56,6 +58,8 @@ on its own (no notes to parent agents, no <hc> tags on messages).
 shell = ["nu"] overrides the shell for new terminals and keep recovery.
 draft_wait = 60: seconds a draft holds sends and notes after your last key;
 0 keeps only the quiet pause. Changes apply to the next delivery.
+resume_prefix = ["kv", "--"] and resume_executable = { claude = ["cswap", "run", "--"] }
+wrap resumed commands; resume_spacing = 0.1: seconds between resumes (0: together).
 
 Examples
   hc run --on vps "cd app && npm test"     like ssh, in a terminal that stays

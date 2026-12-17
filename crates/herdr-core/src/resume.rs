@@ -1,9 +1,13 @@
 //! Private, per-PTY program resume state. A report is never a launch by itself.
 mod launch;
 mod protocol;
+mod report;
 
 pub(crate) use launch::{helper, remove_launch};
+pub(crate) use protocol::Action;
 use protocol::Stream;
+pub(crate) use protocol::command as command_word;
+pub(crate) use report::{frame as report_frame, owner as report_owner};
 
 use crate::platform::{self, ProcessState};
 use crate::runtime::{Core, State};
@@ -182,21 +186,30 @@ impl Resume {
             .map(|(_, record)| record)
     }
 
+    /// What recovery would run: the chosen record, unless its owner is still alive or the user changed.
+    fn record(&self) -> Option<&Record> {
+        if platform::resume_user().as_ref() != Some(&self.user) {
+            return None;
+        }
+        let record = self.choice()?;
+        let alive =
+            matches!(platform::resume_process(record.owner.pid), ProcessState::Alive(p) if p.identity == record.owner);
+        (!alive).then_some(record)
+    }
+
+    pub(crate) fn would_resume(&self) -> bool {
+        self.record().is_some()
+    }
+
     pub(crate) fn prepare(
         &self,
         state: &std::path::Path,
         id: u32,
         shell: &[String],
         cwd: &str,
+        wrap: &crate::config::ResumeWrap,
     ) -> Option<(String, Vec<String>, String)> {
-        if platform::resume_user().as_ref() != Some(&self.user) {
-            return None;
-        }
-        let record = self.choice()?;
-        if matches!(platform::resume_process(record.owner.pid), ProcessState::Alive(p) if p.identity == record.owner) {
-            return None;
-        }
-        launch::prepare(state, id, shell, cwd, record).ok()
+        launch::prepare(state, id, shell, cwd, self.record()?, wrap).ok()
     }
 
     fn owners(&self) -> impl Iterator<Item = Identity> + '_ {

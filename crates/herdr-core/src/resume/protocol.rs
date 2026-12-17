@@ -105,8 +105,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::Path;
 
-const OPEN: &[u8] = b"\x1b]7577;";
-const LIMIT: usize = 8192;
+pub(super) const OPEN: &[u8] = b"\x1b]7577;";
+pub(super) const LIMIT: usize = 8192;
 
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Stream {
@@ -179,7 +179,7 @@ impl Stream {
 }
 
 #[derive(Debug, PartialEq)]
-pub(super) enum Action {
+pub(crate) enum Action {
     Clear,
     Set { argv: Vec<String>, cwd: Option<String> },
 }
@@ -190,7 +190,7 @@ pub(super) struct Report {
     pub action: Option<Action>,
 }
 
-fn mac(body: &[u8], token: &str) -> String {
+pub(super) fn mac(body: &[u8], token: &str) -> String {
     let mut hash = Sha256::new();
     hash.update(body);
     hash.update(b":");
@@ -237,7 +237,7 @@ fn decode(text: &str) -> Option<String> {
     (!text.chars().any(char::is_control)).then_some(text)
 }
 
-fn command(text: &str) -> bool {
+pub(crate) fn command(text: &str) -> bool {
     let path = Path::new(text);
     path.is_absolute()
         || (!text.starts_with('-')

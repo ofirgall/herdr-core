@@ -99,6 +99,44 @@ pub(crate) fn resume_process(pid: u32) -> ProcessState {
     }
 }
 
+/// Another process's environment is not read on Windows: hooks there keep the token.
+pub(crate) fn process_env(_pid: u32, _name: &str) -> Option<String> {
+    None
+}
+
+/// Windows starts the executable itself, never through a symlink name.
+pub(crate) fn process_launch_name(_pid: u32) -> Option<String> {
+    None
+}
+
+/// The name of a process's executable (its file name without `.exe`), if it can be read.
+pub(crate) fn process_exe_name(pid: u32) -> Option<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let _process = OwnedHandle::from_raw_handle(h);
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) == 0 {
+            return None;
+        }
+        let path = PathBuf::from(OsString::from_wide(&buf[..len as usize]));
+        let name = path.file_name()?.to_str()?;
+        let stem = name
+            .len()
+            .checked_sub(4)
+            .filter(|at| name.is_char_boundary(*at) && name[*at..].eq_ignore_ascii_case(".exe"));
+        Some(stem.map_or(name, |at| &name[..at]).to_owned())
+    }
+}
+
+/// The console this process runs in, for a report no pipe can intercept.
+pub(crate) fn report_terminal(_owner: u32) -> io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().write(true).open("CONOUT$")
+}
+
 pub(crate) fn resume_profile() -> io::Result<PathBuf> {
     let token = query_token(unsafe { GetCurrentProcess() })?;
     let mut len = 0;

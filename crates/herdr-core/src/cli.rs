@@ -16,6 +16,7 @@ mod file;
 mod machine;
 mod network;
 mod output;
+mod resume;
 mod run;
 mod server;
 mod streams;
@@ -24,6 +25,7 @@ use file::*;
 use machine::*;
 use network::*;
 use output::*;
+use resume::*;
 use run::*;
 use server::*;
 use update::*;
@@ -60,6 +62,11 @@ enum Cmd {
     Label(LabelParams),
     /// Keep a live terminal after loss (--off disables).
     Keep(crate::api::KeepParams),
+    /// Tell core how to run this program again if its kept terminal is lost.
+    Resume {
+        #[command(subcommand)]
+        action: ResumeCmd,
+    },
     /// Paste text into a terminal and press Enter (waits for a person's unfinished draft).
     Send(SendParams),
     /// Wait for your children (--children any) or one terminal; a message to you also ends it.
@@ -375,6 +382,11 @@ fn bare(paths: &Paths, json: bool) -> Result<Option<Out>, RpcError> {
 /// `json`: print JSON (asked, or piped). `asked`: `--json` itself, not a
 /// program's argument that happens to read `--json`.
 fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcError> {
+    // A hook's call: no core, no notices, nothing printed.
+    let cmd = match cmd {
+        Some(Cmd::Resume { action }) => return resume::run(action).map(|()| None),
+        cmd => cmd,
+    };
     let paths = Paths::from_env()?;
     if !matches!(&cmd, Some(Cmd::Serve | Cmd::Hold { .. } | Cmd::Connect { .. })) {
         crate::platform::legacy_bundle_notice(&paths.state);
@@ -395,6 +407,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         }
         Cmd::Join(args) => join(&paths, args)?,
         Cmd::Network { action } => network(&paths, action, call)?,
+        Cmd::Resume { .. } => unreachable!("answered above"),
         Cmd::Serve => {
             // Serving starts single-threaded. Never pass this core's parent pane token on.
             unsafe { std::env::remove_var(crate::resume::TOKEN) };

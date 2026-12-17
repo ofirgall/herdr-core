@@ -19,6 +19,7 @@ pub(super) fn prepare(
     shell: &[String],
     fallback_cwd: &str,
     record: &Record,
+    wrap: &crate::config::ResumeWrap,
 ) -> io::Result<(String, Vec<String>, String)> {
     platform::secure_state_dir(state)?;
     let is_dir = |path: &str| Path::new(path).is_dir();
@@ -35,7 +36,7 @@ pub(super) fn prepare(
     let helper = platform::resume_executable()?;
     let argv =
         platform::resume_shell(shell, &helper, &path, record.ancestors.is_empty()).ok_or(io::ErrorKind::Unsupported)?;
-    let launch = Launch { argv: record.argv.clone(), cwd: cwd.into(), shell: shell.to_vec() };
+    let launch = Launch { argv: wrap.apply(&record.argv), cwd: cwd.into(), shell: shell.to_vec() };
     let contents = serde_json::to_vec(&launch)?;
     let mut file = platform::private_file(&path)?;
     if let Err(error) = file.write_all(&contents) {
@@ -143,5 +144,35 @@ mod tests {
         assert_eq!(claim(&path).unwrap().argv, contents.argv);
         assert!(claim(&path).is_err());
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrappers_change_what_launches_but_never_the_stored_report() {
+        let dir = std::env::temp_dir().join(format!("hc-resume-{}", platform::random_hex()));
+        platform::private_dir(&dir).unwrap();
+        let owner = crate::resume::Identity { pid: 1, start: 1 };
+        let argv: Vec<String> = ["claude", "--resume", "42"].map(Into::into).into();
+        let record = Record {
+            owner,
+            ancestors: vec![],
+            argv: argv.clone(),
+            reported_cwd: None,
+            owner_cwd: None,
+            gone_since: None,
+        };
+        let launched = |wrap: &crate::config::ResumeWrap| {
+            let (name, ..) = prepare(&dir, 1, &["/bin/sh".into()], "/", &record, wrap).unwrap();
+            let launch: Launch = serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap();
+            launch.argv
+        };
+        let config = |text| toml::from_str::<crate::config::Config>(text).unwrap().resume_wrap();
+        assert_eq!(launched(&crate::config::ResumeWrap::default()), argv);
+        let swapped = config("[resume_executable]\nclaude = ['cswap', 'run', '--']");
+        assert_eq!(launched(&swapped), ["cswap", "run", "--", "--resume", "42"]);
+        let both = config("resume_prefix = ['kv', '--']\n[resume_executable]\nclaude = ['cswap', 'run', '--']");
+        assert_eq!(launched(&both), ["kv", "--", "cswap", "run", "--", "--resume", "42"]);
+        assert_eq!(record.argv, argv);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

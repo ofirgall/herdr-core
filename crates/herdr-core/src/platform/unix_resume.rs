@@ -96,6 +96,115 @@ pub(crate) fn resume_process(pid: u32) -> ProcessState {
     })
 }
 
+/// The name of a process's executable (its file name), if it can be read.
+#[cfg(target_os = "linux")]
+pub(crate) fn process_exe_name(pid: u32) -> Option<String> {
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    let name =
+        exe.as_deref().and_then(Path::file_name).and_then(|n| n.to_str()).map(|n| n.trim_end_matches(" (deleted)"));
+    let comm = || std::fs::read_to_string(format!("/proc/{pid}/comm")).ok();
+    name.map(str::to_owned).or_else(|| comm().map(|c| c.trim_end().to_owned())).filter(|n| !n.is_empty())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn process_exe_name(pid: u32) -> Option<String> {
+    let mut buf = [0u8; 4096];
+    let len = unsafe { libc::proc_pidpath(i32::try_from(pid).ok()?, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    let path = Path::new(std::ffi::OsStr::from_bytes(buf.get(..usize::try_from(len).ok()?)?));
+    path.file_name()?.to_str().map(str::to_owned)
+}
+
+/// The name a process was started as (`comm`), which differs from its executable's
+/// file name when it was started through a symlink, e.g. `claude` → `versions/2.1.x`.
+#[cfg(target_os = "linux")]
+pub(crate) fn process_launch_name(pid: u32) -> Option<String> {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(comm.trim_end().to_owned()).filter(|n| !n.is_empty())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn process_launch_name(_pid: u32) -> Option<String> {
+    None
+}
+
+/// One variable of another process's environment (same user only), as it started.
+#[cfg(target_os = "linux")]
+pub(crate) fn process_env(pid: u32, name: &str) -> Option<String> {
+    env_var(&std::fs::read(format!("/proc/{pid}/environ")).ok()?, name)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn process_env(pid: u32, name: &str) -> Option<String> {
+    // KERN_PROCARGS2: argc, the executable path, padding NULs, argc arguments, then the environment.
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, i32::try_from(pid).ok()?];
+    let mut size = 0;
+    let none = std::ptr::null_mut();
+    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, none, &mut size, none, 0) } != 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut size, none, 0) } != 0 {
+        return None;
+    }
+    buf.truncate(size);
+    let argc = usize::try_from(i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?)).ok()?;
+    let mut rest = &buf[4..];
+    let skip = |rest: &mut &[u8]| {
+        let end = rest.iter().position(|b| *b == 0).unwrap_or(rest.len());
+        *rest = &rest[end..];
+        let pad = rest.iter().take_while(|b| **b == 0).count();
+        *rest = &rest[pad..];
+    };
+    skip(&mut rest);
+    for _ in 0..argc {
+        let end = rest.iter().position(|b| *b == 0)?;
+        rest = &rest[end + 1..];
+    }
+    env_var(rest, name)
+}
+
+fn env_var(block: &[u8], name: &str) -> Option<String> {
+    let prefix = [name.as_bytes(), b"="].concat();
+    block
+        .split(|b| *b == 0)
+        .take_while(|entry| !entry.is_empty())
+        .find_map(|entry| entry.strip_prefix(prefix.as_slice()))
+        .and_then(|value| String::from_utf8(value.to_vec()).ok())
+}
+
+/// The terminal a report goes to, which no pipe can intercept: this process's own, or,
+/// when it has none (Claude Code runs hooks without one), the owner's.
+pub(crate) fn report_terminal(owner: u32) -> io::Result<std::fs::File> {
+    let open = |path: &Path| std::fs::OpenOptions::new().write(true).open(path);
+    open(Path::new("/dev/tty")).or_else(|e| process_tty(owner).ok_or(e).and_then(|tty| open(&tty)))
+}
+
+#[cfg(target_os = "linux")]
+fn process_tty(pid: u32) -> Option<std::path::PathBuf> {
+    (0..3)
+        .filter_map(|fd| std::fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok())
+        .find(|path| path.starts_with("/dev/pts/"))
+}
+
+#[cfg(target_os = "macos")]
+fn process_tty(pid: u32) -> Option<std::path::PathBuf> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&info) as i32;
+    let len = unsafe {
+        libc::proc_pidinfo(i32::try_from(pid).ok()?, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
+    };
+    // NODEV (-1): no controlling terminal.
+    if len != size || info.e_tdev == u32::MAX {
+        return None;
+    }
+    let name = unsafe { libc::devname(info.e_tdev as libc::dev_t, libc::S_IFCHR) };
+    if name.is_null() {
+        return None;
+    }
+    let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_str().ok()?;
+    name.starts_with("tty").then(|| Path::new("/dev").join(name))
+}
+
 pub(crate) fn resume_shell(shell: &[String], helper: &Path, file: &Path, first: bool) -> Option<Vec<String>> {
     let exe = shell.first()?;
     let name = Path::new(exe).file_name()?.to_str()?;

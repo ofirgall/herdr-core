@@ -5,6 +5,7 @@ use crate::terminals::{KEEP_RETRY_MS, Terminal};
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 impl Terminal {
     pub(crate) fn schedule_restart(&mut self, now: u64) {
@@ -48,25 +49,28 @@ impl Core {
         self.changed.notify_waiters();
     }
 
-    pub(crate) async fn recover_kept(self: Arc<Self>, startup: bool) {
+    /// Respawns lost kept terminals. Returns when to call again for resumes still waiting their turn.
+    pub(crate) async fn recover_kept(self: Arc<Self>, startup: bool) -> Option<Duration> {
         let pending = self.lock().reg.terminals.values().any(|t| t.is_live() && t.keep && t.holder.is_none());
         if !pending || crate::platform::host_shutdown_in_progress() {
-            return;
+            return None;
         }
         if self.sweeps.load(Ordering::SeqCst) != 0 || self.lock().stopping || self.restart.load(Ordering::SeqCst) {
-            return;
+            return None;
         }
         if let Err(e) = self.ensure_holder().await {
             let _ = writeln!(io::stderr(), "core: kept terminals waiting for a holder: {e}");
-            return;
+            return None;
         }
-        let (shell, restore_screen) = match crate::config::load(&self.paths.config)
-            .and_then(|settings| settings.shell().map(|shell| (shell, settings.restore_screen.unwrap_or(false))))
-        {
+        let settings = crate::config::load(&self.paths.config).and_then(|settings| {
+            let shell = settings.shell()?;
+            Ok((shell, settings.restore_screen.unwrap_or(false), settings.resume_wrap(), settings.resume_spacing()))
+        });
+        let (shell, restore_screen, wrap, spacing) = match settings {
             Ok(settings) => settings,
             Err(e) => {
                 let _ = writeln!(io::stderr(), "core: kept terminals waiting for a shell: {}", e.message);
-                return;
+                return None;
             }
         };
         let base_env = crate::platform::program_env().await;
@@ -76,19 +80,40 @@ impl Core {
             || self.sweeps.load(Ordering::SeqCst) != 0
             || crate::platform::host_shutdown_in_progress()
         {
-            return;
+            return None;
         }
+        let now = now_ms();
         let ids: Vec<u32> = st
             .reg
             .terminals
             .values()
-            .filter(|t| t.is_live() && t.keep && t.holder.is_none() && (startup || t.restart_after_ms <= now_ms()))
+            .filter(|t| t.is_live() && t.keep && t.holder.is_none() && (startup || t.restart_after_ms <= now))
             .map(|t| t.id())
             .collect();
+        // Plain shells start at once. Resumes start one `spacing` after another, after any already waiting.
+        // A waiting terminal keeps its resume record, so a stop or shutdown meanwhile loses nothing.
+        let waiting = st.reg.terminals.values().filter(|t| t.holder.is_none()).map(|t| t.resume_at_ms).max();
+        let first = waiting.filter(|at| *at > 0).map_or(now, |at| (at + spacing.as_millis() as u64).max(now));
+        let wants_slot = |t: &crate::terminals::Terminal| {
+            t.resume_at_ms == 0 && t.resume.as_ref().is_some_and(crate::resume::Resume::would_resume)
+        };
+        let new = ids.iter().map(|id| wants_slot(&st.reg.terminals[id]));
+        let slots = slots(new, first, spacing.as_millis() as u64);
+        for (id, slot) in ids.iter().zip(slots) {
+            if let Some(at) = slot {
+                st.reg.terminals.get_mut(id).expect("pending").resume_at_ms = at;
+            }
+        }
+        let mut wait: Option<u64> = None;
         for id in ids {
             let Some(holder) = st.current() else { break };
             let instance = holder.instance.clone();
             let t = st.reg.terminals.get_mut(&id).expect("pending");
+            if t.resume_at_ms > now {
+                wait = Some(wait.map_or(t.resume_at_ms - now, |w| w.min(t.resume_at_ms - now)));
+                continue;
+            }
+            t.resume_at_ms = 0;
             let env = crate::api::child_env(base_env.clone(), t.restart_env.clone());
             t.identity = crate::api::terminal_identity(&env);
             let cwd = t
@@ -105,7 +130,7 @@ impl Core {
                 .resume
                 .take()
                 .filter(|_| resume.is_some())
-                .and_then(|old| old.prepare(&self.paths.state, id, &shell, &cwd));
+                .and_then(|old| old.prepare(&self.paths.state, id, &shell, &cwd, &wrap));
             let (launch, argv, cwd) = match attempt {
                 Some((file, argv, cwd)) => (Some(file), argv, cwd),
                 None => (None, shell.clone(), cwd),
@@ -165,12 +190,37 @@ impl Core {
                 link.send(&proto::json_frame(proto::SPAWN, id, &spawn));
             }
         }
+        wait.map(Duration::from_millis)
     }
+}
+
+/// Start times, in order, for the terminals that resume (`true`): `spacing` ms apart from `first`.
+/// The others get none.
+fn slots(resuming: impl Iterator<Item = bool>, first: u64, spacing: u64) -> Vec<Option<u64>> {
+    let mut next = first;
+    resuming
+        .map(|resumes| {
+            resumes.then(|| {
+                next += spacing;
+                next - spacing
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::slots;
     use crate::terminals::{NewTerminal, Registry};
+
+    #[test]
+    fn resumes_get_slots_one_spacing_apart_and_shells_none() {
+        let five = std::iter::repeat_n(true, 5);
+        assert_eq!(slots(five, 1000, 250), [1000, 1250, 1500, 1750, 2000].map(Some));
+        let mixed = [false, true, false, true, true].into_iter();
+        assert_eq!(slots(mixed, 1000, 250), [None, Some(1000), None, Some(1250), Some(1500)]);
+        assert_eq!(slots([true, true].into_iter(), 7, 0), [Some(7), Some(7)], "0 starts them together");
+    }
 
     #[test]
     fn retries_back_off_forever_and_reset_only_after_a_stable_program() {

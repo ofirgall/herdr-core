@@ -25,6 +25,8 @@ Terminals
   label <t> k=v...            set labels
   keep <t> [--off]            recover lost terminals in place (also run --keep)
                               signal death recovers too; streams end on loss, reattach
+  resume report|clear         a program says how to start it again after loss
+                              (--owner NAME, --cwd DIR, -- cmd args); silent outside a kept terminal
 
 Talk to programs
   send <t> <text>             paste text and press enter
@@ -66,6 +68,8 @@ on its own (no notes to parent agents, no <hc> tags on messages).
 shell = ["nu"] overrides the shell for new terminals and keep recovery.
 draft_wait = 60: seconds a draft holds sends and notes after your last key;
 0 keeps only the quiet pause. Changes apply to the next delivery.
+resume_prefix = ["kv", "--"] and resume_executable = { claude = ["cswap", "run", "--"] }
+wrap resumed commands; resume_spacing = 0.1: seconds between resumes (0: together).
 
 Examples
   hc run --on vps "cd app && npm test"     like ssh, in a terminal that stays
@@ -486,6 +490,71 @@ Options:
       --json           JSON output even in a terminal
       --lines <LINES>  Lines of history above the screen [default: 0]
   -h, --help           Print help
+```
+
+## hc resume
+
+```text
+Tell core how to run this program again if its kept terminal is lost
+
+Usage: hc resume [OPTIONS] <COMMAND>
+
+Commands:
+  report  Run a command again if this program's terminal is lost: hc resume report -- claude --resume 42
+  clear   Forget the resume command: after loss this terminal comes back as a shell
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
+## hc resume clear
+
+```text
+Forget the resume command: after loss this terminal comes back as a shell
+
+Usage: hc resume clear [OPTIONS]
+
+Options:
+      --json          JSON output even in a terminal
+      --owner <NAME>  Name the nearest ancestor with this executable name (repeat for alternatives, e.g. claude and node)
+      --pid <PID>     Name this process (default: this command's parent)
+      --verbose       Say on stderr why nothing was sent
+  -h, --help          Print help
+```
+
+## hc resume report
+
+```text
+Run a command again if this program's terminal is lost: hc resume report -- claude --resume 42.
+
+Writes a signed report to the terminal (never to stdout). Outside a kept terminal it does nothing and exits 0.
+
+Usage: hc resume report [OPTIONS] [-- <ARGV>...]
+
+Arguments:
+  [ARGV]...
+          The command: a plain name or absolute path, then its arguments
+
+Options:
+      --json
+          JSON output even in a terminal
+
+      --owner <NAME>
+          Name the nearest ancestor with this executable name (repeat for alternatives, e.g. claude and node)
+
+      --pid <PID>
+          Name this process (default: this command's parent)
+
+      --verbose
+          Say on stderr why nothing was sent
+
+      --cwd <CWD>
+          The folder to run it in (absolute; default: the program's own folder)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## hc rm

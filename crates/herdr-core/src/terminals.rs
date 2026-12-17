@@ -30,6 +30,9 @@ pub struct Terminal {
     pub restart_after_ms: u64,
     #[serde(default)]
     pub restart_delay_ms: u64,
+    /// When a resume waiting its turn after recovery starts (0: not waiting). Not saved: a start gives new turns.
+    #[serde(skip)]
+    pub resume_at_ms: u64,
     #[serde(default)]
     pub program_started_ms: Option<u64>,
     /// "live" or "finished".
@@ -281,6 +284,7 @@ impl Registry {
                 restart_env: BTreeMap::new(),
                 restart_after_ms: 0,
                 restart_delay_ms: 0,
+                resume_at_ms: 0,
                 program_started_ms: None,
                 state: "live".into(),
                 pid: None,

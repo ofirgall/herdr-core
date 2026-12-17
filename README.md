@@ -60,8 +60,16 @@ A waiting run checks in after 180 seconds by default, leaving the program runnin
 It prints the terminal's address so you can read it or wait again.
 
 For a terminal you want to keep even if its program is lost, use `hc run --keep`.
-Recovery starts a fresh shell, never reruns the task.
-A normal exit or an explicit kill still ends it.
+Recovery starts a fresh shell and never reruns the task, unless the program
+reported how to resume it (OSC 7577, or `hc resume report -- <cmd>` from a hook:
+the report goes to the agent's terminal and uses its token even when the hook has
+neither). A normal exit or an explicit kill still ends it.
+
+In the same config.toml, `resume_prefix = ["kv", "--"]` goes before every resume
+command, `resume_executable = { claude = ["cswap", "run", "--"] }` replaces a
+program's name in its resume command (after any leading `env VAR=value` words), and
+`resume_spacing = 0.1` sets the seconds between resumes when several terminals come
+back at once (0: together; shells never wait).
 
 To show a lost kept program's last saved screen above the new shell, set
 `restore_screen = true` in the same config.toml described below. It defaults

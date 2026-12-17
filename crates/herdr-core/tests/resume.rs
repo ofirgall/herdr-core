@@ -38,6 +38,17 @@ case "$1" in
         echo RESUME_REARMED
         read -r line || :
         ;;
+    via-hc)
+        printf '%s' "$OSC7577_TOKEN" > "$RESUME_INITIAL"
+        # What a hook does: report through hc from a child shell whose stdout is a pipe,
+        # without a controlling terminal (Claude Code runs hooks detached): hc writes to the
+        # owner's. (The owner here is /bin/bash, whose environment macOS hides, so the token
+        # stays; reading it from the owner is a unit test in resume/report.rs.)
+        perl -MPOSIX -e 'POSIX::setsid() or die "setsid: $!"; exec @ARGV' sh -c '"$HC" resume report --owner "$OWNER" --cwd "$RESUME_CWD" -- "$@"' sh \
+            fixture-resume resumed "two words" "a'\"b" '$(echo unexpected)' '' | cat
+        echo REPORT_WRITTEN
+        read -r line || :
+        ;;
     *)
         printf '%s' "$OSC7577_TOKEN" > "$RESUME_INITIAL"
         arm "$1"
@@ -168,6 +179,108 @@ impl Fixture {
         let mut viewer = framed::Viewer::attach(s, t, 80, 24, serde_json::json!({}));
         s.json(&["send", t, "printf 'SHELL_%s_READY\\n' FIXTURE"]);
         viewer.shows("SHELL_FIXTURE_READY");
+    }
+}
+
+const WRAPPER: &str = r#"
+#!/bin/sh
+printf '%s\0' "$(pwd -P)" "$@" > "$WRAP_PROOF"
+shift 2
+exec fixture-resume "$@"
+"#;
+
+impl Fixture {
+    /// The reporter runs under bash and reports through hc from a child sh, which must be skipped.
+    fn start_via_hc(&mut self) -> Option<String> {
+        let name = |path: &str| fs::canonicalize(path).unwrap().file_name().unwrap().to_str().unwrap().to_owned();
+        let (owner, child) = (name("/bin/bash"), name("/bin/sh"));
+        if owner == child {
+            return None; // sh is bash here: nothing tells them apart
+        }
+        self.session.env.push(("HC".into(), self.session.bin.to_str().unwrap().into()));
+        self.session.env.push(("OWNER".into(), owner));
+        let s = &self.session;
+        s.json(&["server", "start"]);
+        let script = "\"$@\"; echo CHILD_FINISHED; exec /bin/sh -i";
+        let argv = ["/bin/sh", "-c", script, "sh", "/bin/bash", self.reporter.to_str().unwrap(), "via-hc"];
+        let t = run(s, &[["--keep", "--cwd", s.root.to_str().unwrap(), "--"].as_slice(), &argv].concat());
+        wait_until("report reached core", || text(s, &t).contains("REPORT_WRITTEN"));
+        Some(t)
+    }
+}
+
+#[test]
+fn a_report_made_by_hc_from_a_child_shell_resumes_the_program() {
+    if !can_resume() {
+        return;
+    }
+    let mut f = Fixture::new(bash());
+    let Some(t) = f.start_via_hc() else { return };
+    wait_until("saved command", || f.has_word(&t));
+    f.holder_loss(&t);
+    f.verify_resume(&t);
+}
+
+#[test]
+fn a_wrapped_resume_runs_the_wrapper_in_the_reported_folder() {
+    if !can_resume() {
+        return;
+    }
+    let mut f = Fixture::new(bash());
+    let wrapper = f.reporter.with_file_name("wrapper");
+    fs::write(&wrapper, WRAPPER.trim_start()).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    let proof = f.session.root.join("wrapped");
+    f.session.env.push(("WRAP_PROOF".into(), proof.to_str().unwrap().into()));
+    let config = f.session.root.join("config/herdr-core");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("config.toml"), "[resume_executable]\nfixture-resume = ['wrapper', 'run', '--']\n").unwrap();
+    let t = f.start("normal", false);
+    wait_until("saved command", || f.has_word(&t));
+    assert!(!proof.exists());
+    f.holder_loss(&t);
+    f.verify_resume(&t);
+    let wrapped = fs::read(&proof).unwrap();
+    let parts: Vec<_> = wrapped.split(|b| *b == 0).collect();
+    assert_eq!(parts[0], fs::canonicalize(&f.cwd).unwrap().as_os_str().as_encoded_bytes());
+    assert_eq!(&parts[1..4], [b"run".as_slice(), b"--", b"resumed"]);
+    assert_eq!(f.reg_record(&t)["resume"]["words"].as_object().unwrap().len(), 1, "the report is stored as sent");
+}
+
+#[test]
+fn stopping_between_spaced_resumes_keeps_the_ones_still_waiting() {
+    if !can_resume() {
+        return;
+    }
+    let f = Fixture::new(bash());
+    let s = &f.session;
+    let config = s.root.join("config/herdr-core");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("config.toml"), "resume_spacing = 3600\n").unwrap();
+    s.json(&["server", "start"]);
+    let ts: Vec<String> = (0..3)
+        .map(|_| {
+            let t =
+                run(s, &["--keep", "--cwd", s.root.to_str().unwrap(), "--", f.reporter.to_str().unwrap(), "normal"]);
+            wait_until("saved command", || text(s, &t).contains("REPORT_WRITTEN") && f.has_word(&t));
+            t
+        })
+        .collect();
+    s.json(&["server", "stop"]);
+    s.json(&["server", "start"]);
+    let rearmed = |t: &String| text(s, t).contains("RESUME_REARMED");
+    wait_until("the first resume starts at once", || ts.iter().any(rearmed));
+    std::thread::sleep(std::time::Duration::from_millis(2500)); // the loop runs every second
+    let waiting: Vec<_> = ts.iter().filter(|t| !rearmed(t)).collect();
+    assert_eq!(waiting.len(), 2, "the others wait for their turn");
+    s.json(&["server", "stop"]);
+    for t in &waiting {
+        assert!(f.has_word(t), "{t} keeps its resume record");
+    }
+    fs::write(config.join("config.toml"), "resume_spacing = 0\n").unwrap();
+    s.json(&["server", "start"]);
+    for t in waiting {
+        wait_until("a waiting terminal resumes after the next start", || rearmed(t));
     }
 }
 
@@ -397,4 +510,60 @@ fn long_gone_owner_missing_cwd_missing_executable_and_kill() {
             });
         }
     });
+}
+
+fn quiet_run(s: &Session, token: bool, args: &[&str]) -> std::process::Output {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = s.cmd();
+    cmd.args(args).stdin(std::process::Stdio::null());
+    if token {
+        cmd.env("OSC7577_TOKEN", "token");
+    }
+    // No controlling terminal, so a test never writes into the terminal that runs it.
+    unsafe { cmd.pre_exec(|| (libc::setsid() >= 0).then_some(()).ok_or_else(std::io::Error::last_os_error)) };
+    cmd.output().unwrap()
+}
+
+#[test]
+fn resume_reports_do_nothing_outside_a_kept_terminal_and_refuse_bad_commands() {
+    use std::os::unix::process::CommandExt;
+    let s = Session::new();
+    // An owner without a terminal either, so neither can be written to.
+    let mut owner = std::process::Command::new("sleep");
+    owner.arg("60").env_remove("OSC7577_TOKEN").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+    unsafe { owner.pre_exec(|| (libc::setsid() >= 0).then_some(()).ok_or_else(std::io::Error::last_os_error)) };
+    let mut owner = owner.spawn().unwrap();
+    let pid = owner.id().to_string();
+    for (token, why) in
+        [(false, "OSC7577_TOKEN is not set"), (true, "neither this command nor the owner has a terminal")]
+    {
+        let verbose: [&[&str]; 2] = [
+            &["resume", "report", "--pid", &pid, "--verbose", "--", "x"],
+            &["resume", "clear", "--pid", &pid, "--verbose"],
+        ];
+        for args in verbose {
+            let out = quiet_run(&s, token, args);
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&out.stderr).contains(why), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        let out = quiet_run(&s, token, &["resume", "report", "--pid", &pid, "--", "x"]);
+        assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
+    }
+    let out = quiet_run(&s, true, &["resume", "report", "--owner", "nobody", "--", "x"]);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("no ancestor named nobody"));
+    let _ = owner.kill();
+    let _ = owner.wait();
+    for args in [
+        vec!["resume", "report"],
+        vec!["resume", "report", "--", "-x"],
+        vec!["resume", "report", "--", "./x"],
+        vec!["resume", "report", "--cwd", "rel", "--", "x"],
+    ] {
+        let out = quiet_run(&s, false, &args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(out.stdout.is_empty() && !out.stderr.is_empty());
+    }
+    let many: Vec<_> = ["resume", "report", "--"].into_iter().chain(std::iter::repeat_n("a", 65)).collect();
+    assert!(!quiet_run(&s, false, &many).status.success());
 }
