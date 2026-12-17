@@ -246,10 +246,11 @@ impl Resume {
 
 impl Core {
     /// Make the terminal's public `session` the one its chosen resume record runs; tell subscribers of a change.
-    fn sync_session(&self, st: &mut State, id: u32) {
+    /// `keep`: a recovered terminal's session stays when no record names one, unless something took it away.
+    fn sync_session(&self, st: &mut State, id: u32, keep: bool) {
         let Some(t) = st.reg.terminals.get_mut(&id) else { return };
         let now = t.resume.as_ref().and_then(Resume::session);
-        if t.session == now {
+        if t.session == now || (keep && now.is_none()) {
             return;
         }
         let was = t.clone();
@@ -264,8 +265,11 @@ impl Core {
         let Some(resume) = &mut t.resume else { return };
         let seconds = now / 1000;
         let mut changed = false;
+        // A report that finds no owner, on a terminal with no record yet (just recovered), takes nothing away.
+        let mut keep = resume.choice().is_none();
         for (offset, bytes) in resume.stream.feed(bytes) {
             if let Some(report) = protocol::authenticate(&bytes, resume.token(), seconds) {
+                keep &= !matches!(report.action, Some(Action::Clear));
                 if platform::secure_state_dir(&self.paths.state).is_err() {
                     let launch = t.resume.take().and_then(|resume| resume.launch);
                     remove_launch(&self.paths.state, launch.as_deref());
@@ -276,7 +280,7 @@ impl Core {
             }
         }
         if changed {
-            self.sync_session(st, id);
+            self.sync_session(st, id, keep);
             self.save(st);
         }
     }
@@ -321,7 +325,7 @@ impl Core {
             changed |= resume.check_exit(owner, gone, now);
         }
         if changed {
-            self.sync_session(&mut st, id);
+            self.sync_session(&mut st, id, false);
             self.save(&st);
         }
     }

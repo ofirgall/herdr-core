@@ -4,6 +4,7 @@ mod common;
 use common::*;
 use serde_json::Value;
 use std::fs;
+use std::io::BufRead;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -31,6 +32,15 @@ case "$1" in
         # A test holds the resumed program back to look at the terminal before it reports again.
         while [ -f "${RESUME_HOLD:-/nonexistent}" ]; do sleep 0.03; done
         if [ -n "${SESSION_REPORT:-}" ]; then SESSION_REPORT=claude:b; fi
+        if [ -f "${RESUME_GHOST:-/nonexistent}" ]; then
+            # An accepted report from a process that is not in this terminal: no owner is found for it.
+            body="pid=999999:time=$(date +%s):argv=$(encode fixture-resume),$(encode resumed)"
+            mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi; })
+            printf '\033]7577;%s:mac=%s\033\\' "$body" "${mac%% *}"
+            echo GHOST_SENT
+            read -r line || :
+            exit 0
+        fi
         if [ -r /proc/$$/status ]; then
             while read -r key value; do
                 if [ "$key" = SigIgn: ]; then printf '%s\n' "$value" > "$RESUME_PROOF.sigign"; break; fi
@@ -108,6 +118,7 @@ impl Fixture {
             ("RESUME_CLEARED", root.join("cleared")),
             ("RESUME_TRIGGER2", root.join("trigger2")),
             ("RESUME_HOLD", root.join("hold")),
+            ("RESUME_GHOST", root.join("ghost")),
             ("ENV", root.join("sh-profile")),
             ("ZDOTDIR", root.clone()),
             ("HC_FOREGROUND_MS", PathBuf::from("30")),
@@ -681,6 +692,51 @@ fn a_terminal_that_falls_back_to_a_shell_has_no_session() {
     f.holder_loss(&t);
     f.verify_shell(&t);
     assert!(get(s, &t).get("session").is_none());
+}
+
+#[test]
+fn a_resume_the_helper_cannot_start_clears_the_session_once() {
+    use serde_json::json;
+    if !can_resume() {
+        return;
+    }
+    let mut f = Fixture::new(bash());
+    f.session.env.push(("SESSION_REPORT".into(), "claude:a".into()));
+    let s = &f.session;
+    let t = f.start("missing-exe", false);
+    wait_until("saved command", || f.has_word(&t));
+    assert_eq!(session_of(s, &t), json!({"agent": "claude", "id": "a"}));
+    let mut conn = s.connect();
+    conn.call(1, "events.subscribe", json!({"terminal": t}));
+    f.holder_loss(&t);
+    let event = next_event(&mut conn, |m| m["params"]["type"] == "session");
+    assert_eq!(event["params"]["data"], json!({"session": null}));
+    f.verify_shell(&t);
+    assert!(get(s, &t).get("session").is_none());
+    conn.reader.get_ref().set_read_timeout(Some(std::time::Duration::from_millis(1500))).unwrap();
+    let mut line = String::new();
+    while conn.reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+        assert!(!line.contains("\"session\""), "one session event only: {line}");
+        line.clear();
+    }
+}
+
+#[test]
+fn a_report_that_finds_no_owner_does_not_take_a_kept_session_away() {
+    use serde_json::json;
+    if !can_resume() {
+        return;
+    }
+    let mut f = Fixture::new(bash());
+    f.session.env.push(("SESSION_REPORT".into(), "claude:a".into()));
+    let s = &f.session;
+    let t = f.start("normal", false);
+    wait_until("saved command", || f.has_word(&t));
+    fs::write(s.root.join("ghost"), b"").unwrap();
+    f.holder_loss(&t);
+    wait_until("the ownerless report was sent", || text(s, &t).contains("GHOST_SENT"));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(session_of(s, &t), json!({"agent": "claude", "id": "a"}));
 }
 
 #[test]

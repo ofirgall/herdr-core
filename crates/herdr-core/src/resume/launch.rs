@@ -103,6 +103,19 @@ fn claim(path: &Path) -> io::Result<Launch> {
     data
 }
 
+/// The program did not start: say so with the signed clear any program here could send, so the terminal
+/// stops showing the conversation it kept for it. Best effort: a terminal without a token says nothing.
+fn forget_session() {
+    let Some(token) = std::env::var(super::TOKEN).ok().filter(|t| !t.is_empty()) else { return };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let pid = std::process::id();
+    if let Ok(frame) = super::report_frame(&token, pid, now, &super::Action::Clear)
+        && let Ok(mut terminal) = platform::report_terminal(pid)
+    {
+        let _ = terminal.write_all(&frame);
+    }
+}
+
 pub(crate) fn helper(path: &Path, first: bool) -> i32 {
     let launch = claim(path).ok();
     if let Some(launch) = &launch
@@ -113,6 +126,7 @@ pub(crate) fn helper(path: &Path, first: bool) -> i32 {
         return code;
     }
     eprintln!("hc: could not resume the program");
+    forget_session();
     if !first {
         return 1;
     }
