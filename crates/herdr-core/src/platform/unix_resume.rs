@@ -127,6 +127,41 @@ pub(crate) fn process_launch_name(_pid: u32) -> Option<String> {
     None
 }
 
+/// The file name of the program as it was invoked (argv[0], `.exe` dropped): `claude` for a symlink
+/// `~/.local/bin/claude` whose target is `versions/2.1.352`, which is the executable's own name.
+pub(crate) fn process_argv0_name(pid: u32) -> Option<String> {
+    let argv0 = process_argv0(pid)?;
+    let name = argv0.rsplit('/').next().unwrap_or(&argv0);
+    Some(name.strip_suffix(".exe").unwrap_or(name).to_owned()).filter(|n| !n.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+fn process_argv0(pid: u32) -> Option<String> {
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    String::from_utf8(cmdline.split(|b| *b == 0).next()?.to_vec()).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn process_argv0(pid: u32) -> Option<String> {
+    let mut size = 0usize;
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, i32::try_from(pid).ok()?];
+    let mut call = |buf: *mut libc::c_void, size: &mut usize| unsafe {
+        libc::sysctl(mib.as_mut_ptr(), 3, buf, size, std::ptr::null_mut(), 0)
+    };
+    if call(std::ptr::null_mut(), &mut size) != 0 || size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size];
+    if call(buf.as_mut_ptr().cast(), &mut size) != 0 {
+        return None;
+    }
+    // argc (i32), the executable's path, NUL padding, then argv[0].
+    let rest = buf.get(4..size)?;
+    let rest = &rest[rest.iter().position(|b| *b == 0)?..];
+    let rest = &rest[rest.iter().position(|b| *b != 0)?..];
+    String::from_utf8(rest[..rest.iter().position(|b| *b == 0)?].to_vec()).ok()
+}
+
 /// One variable of another process's environment (same user only), as it started.
 #[cfg(target_os = "linux")]
 pub(crate) fn process_env(pid: u32, name: &str) -> Option<String> {

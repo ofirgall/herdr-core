@@ -109,6 +109,11 @@ pub(crate) fn process_launch_name(_pid: u32) -> Option<String> {
     None
 }
 
+/// Another process's argv is impractical to read on Windows; its executable name stands in.
+pub(crate) fn process_argv0_name(_pid: u32) -> Option<String> {
+    None
+}
+
 /// The name of a process's executable (its file name without `.exe`), if it can be read.
 pub(crate) fn process_exe_name(pid: u32) -> Option<String> {
     unsafe {

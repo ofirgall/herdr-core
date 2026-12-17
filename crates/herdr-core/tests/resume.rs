@@ -218,17 +218,32 @@ exec fixture-resume "$@"
 impl Fixture {
     /// The reporter runs under bash and reports through hc from a child sh, which must be skipped.
     fn start_via_hc(&mut self) -> Option<String> {
+        self.start_via_hc_as(None)
+    }
+
+    /// With `link`, the owner runs as that symlink to bash: its executable's name is not the name it was started as.
+    fn start_via_hc_as(&mut self, link: Option<&str>) -> Option<String> {
         let name = |path: &str| fs::canonicalize(path).unwrap().file_name().unwrap().to_str().unwrap().to_owned();
         let (owner, child) = (name("/bin/bash"), name("/bin/sh"));
         if owner == child {
             return None; // sh is bash here: nothing tells them apart
         }
         self.session.env.push(("HC".into(), self.session.bin.to_str().unwrap().into()));
+        let mut bash = "/bin/bash".to_string();
+        let owner = match link {
+            Some(link) => {
+                let path = self.session.root.join(link);
+                std::os::unix::fs::symlink("/bin/bash", &path).unwrap();
+                bash = path.to_str().unwrap().into();
+                link.to_string()
+            }
+            None => owner,
+        };
         self.session.env.push(("OWNER".into(), owner));
         let s = &self.session;
         s.json(&["server", "start"]);
         let script = "\"$@\"; echo CHILD_FINISHED; exec /bin/sh -i";
-        let argv = ["/bin/sh", "-c", script, "sh", "/bin/bash", self.reporter.to_str().unwrap(), "via-hc"];
+        let argv = ["/bin/sh", "-c", script, "sh", &bash, self.reporter.to_str().unwrap(), "via-hc"];
         let t = run(s, &[["--keep", "--cwd", s.root.to_str().unwrap(), "--"].as_slice(), &argv].concat());
         wait_until("report reached core", || text(s, &t).contains("REPORT_WRITTEN"));
         Some(t)
@@ -753,4 +768,19 @@ fn the_session_ends_with_its_program_after_the_exit_grace() {
     s.json(&["keys", &t, "enter"]);
     wait_until("the shell stays, the session goes", || get(s, &t).get("session").is_none());
     assert_eq!(get(s, &t)["state"], "live");
+}
+
+#[test]
+fn the_owner_may_be_named_by_the_symlink_it_was_started_through() {
+    use serde_json::json;
+    if !can_resume() {
+        return;
+    }
+    let mut f = Fixture::new(bash());
+    f.session.env.push(("SESSION_REPORT".into(), "claude:abc".into()));
+    let Some(t) = f.start_via_hc_as(Some("claude-link")) else { return };
+    let s = &f.session;
+    wait_until("report from an owner found by its argv[0]", || {
+        session_of(s, &t) == json!({"agent": "claude", "id": "abc"})
+    });
 }

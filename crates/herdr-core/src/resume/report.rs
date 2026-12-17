@@ -49,7 +49,7 @@ pub(crate) fn frame(token: &str, pid: u32, time: u64, action: &Action) -> Result
 }
 
 /// The process a report names: `pid`, else the nearest ancestor of `caller` named like one of `names`
-/// (executable name without `.exe`), else its parent.
+/// (executable name, launch name or argv[0] basename, without `.exe`), else its parent.
 pub(crate) fn owner(pid: Option<u32>, names: &[String], caller: u32) -> Result<u32, String> {
     let parent = |pid| match platform::resume_process(pid) {
         ProcessState::Alive(p) => Some(p.parent).filter(|parent| *parent != 0),
@@ -67,7 +67,10 @@ pub(crate) fn owner(pid: Option<u32>, names: &[String], caller: u32) -> Result<u
     for _ in 0..MAX_LEVELS {
         let Some(pid) = next else { break };
         let named = |name: Option<String>| name.is_some_and(|name| wanted.contains(&name.as_str()));
-        if named(platform::process_exe_name(pid)) || named(platform::process_launch_name(pid)) {
+        if named(platform::process_exe_name(pid))
+            || named(platform::process_launch_name(pid))
+            || named(platform::process_argv0_name(pid))
+        {
             return Ok(pid);
         }
         next = parent(pid).filter(|up| *up != pid);
@@ -198,6 +201,27 @@ mod tests {
         assert_eq!(error, "no ancestor named nothing-by-this-name");
         let _ = sh.kill();
         let _ = sh.wait();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_started_through_a_symlink_is_found_by_the_symlinks_name() {
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!("hc-link-{}", platform::random_hex()));
+        std::fs::create_dir(&dir).unwrap();
+        let link_name = format!("linked-{}", &platform::random_hex()[..8]);
+        let link = dir.join(&link_name);
+        std::os::unix::fs::symlink(std::fs::canonicalize("/bin/sh").unwrap(), &link).unwrap();
+        let mut sh = Command::new(&link).args(["-c", "sleep 30; true"]).stdout(Stdio::null()).spawn().unwrap();
+        let sleep = children_of(sh.id());
+        let found = (platform::process_argv0_name(sh.id()), platform::process_exe_name(sh.id()));
+        assert_eq!(found.0.as_deref(), Some(link_name.as_str()), "argv[0]'s basename");
+        assert_ne!(found.1.as_deref(), Some(link_name.as_str()), "the executable has its own name");
+        assert_eq!(owner(None, std::slice::from_ref(&link_name), sleep).unwrap(), sh.id());
+        assert_eq!(platform::process_argv0_name(u32::MAX - 1), None);
+        let _ = sh.kill();
+        let _ = sh.wait();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]

@@ -140,7 +140,9 @@ impl Resume {
             p = &parent;
         }
         let cwd = crate::foreground::process_cwd(pid as i32);
-        let name = platform::process_launch_name(pid).or_else(|| platform::process_exe_name(pid));
+        let name = platform::process_launch_name(pid)
+            .or_else(|| platform::process_argv0_name(pid))
+            .or_else(|| platform::process_exe_name(pid));
         Some((owner.identity, ancestors, cwd, name))
     }
 
