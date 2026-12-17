@@ -293,9 +293,18 @@ fn a_full_screen_agent_with_a_transcript_is_read_from_it_without_scrolling() {
     assert!(text.ends_with(&screen(&s, &t)), "then the screen: {text}");
     assert!(screen(&s, &t).contains("wheels=0 keys="), "never scrolled");
 
-    // Asked to scroll anyway, or the transcript is gone: stitched as before.
+    // Asked to scroll anyway: stitched as before.
     assert_eq!(s.json(&["read", &t, "--lines", "200", "--stitch"])["how"], "stitched");
+    // No transcript file yet (a new agent before its first message): no history, just the
+    // screen, and nothing scrolled.
     std::fs::remove_file(&path).unwrap();
     s.json(&["label", &t, &format!("claude.transcript={}", s.root.join("gone.jsonl").display())]);
+    let r = read(&s, &t);
+    assert_eq!(r["how"], "transcript", "{r}");
+    assert_eq!(r["text"].as_str().unwrap(), screen(&s, &t));
+    // A transcript that exists but cannot be read: stitched as before.
+    let dir = s.root.join("a-dir.jsonl");
+    std::fs::create_dir_all(&dir).unwrap();
+    s.json(&["label", &t, &format!("claude.transcript={}", dir.display())]);
     assert_eq!(read(&s, &t)["how"], "stitched");
 }

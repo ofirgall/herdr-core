@@ -512,7 +512,13 @@ async fn from_transcript(core: Ctx<'_>, id: u32, lines: usize) -> Option<ReadRes
         let t = st.reg.terminals.get(&id).filter(|t| t.is_live())?;
         (crate::transcript::path(&t.labels)?, t.cols as usize)
     };
-    let rows = tokio::task::spawn_blocking(move || crate::transcript::read(&path, lines, cols)).await.ok()?.ok()?;
+    // No file yet: the agent has not written its first message, so it has no history to read
+    // (scrolling it would hold its input for nothing). Other errors fall back to stitching.
+    let rows = match tokio::task::spawn_blocking(move || crate::transcript::read(&path, lines, cols)).await.ok()? {
+        Ok(rows) => rows,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return None,
+    };
     let screen = core.lock().screens.get(&id).map(|s| crate::stitch::text(&s.screen_rows()))?;
     let text = if rows.is_empty() { screen } else { format!("{}\n{screen}", rows.join("\n")) };
     Some(ReadResult { text, complete: true, how: "transcript".into(), why: None })
