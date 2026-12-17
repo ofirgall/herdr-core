@@ -489,6 +489,7 @@ Arguments:
 Options:
       --json           JSON output even in a terminal
       --lines <LINES>  Lines of history above the screen [default: 0]
+      --stitch         A full-screen app with a transcript (label `claude.transcript`): read its history by scrolling it anyway, not from the transcript
   -h, --help           Print help
 ```
 

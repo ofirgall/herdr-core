@@ -269,3 +269,33 @@ fn viewers_never_see_the_scrolling_and_a_persons_key_wins() {
     v.shows("keys=x");
     assert!(v.text().contains("line 050"), "the view was restored first:\n{}", v.text());
 }
+
+#[test]
+fn a_full_screen_agent_with_a_transcript_is_read_from_it_without_scrolling() {
+    let s = session();
+    let t = app(&s, &["--lines", "50"]);
+    let path = s.root.join("session.jsonl");
+    let entries = [
+        json!({"type": "user", "message": {"role": "user", "content": "fix the bug"}}),
+        json!({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "Looking."},
+            {"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": "cargo test"}}
+        ]}}),
+    ];
+    std::fs::write(&path, entries.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+    let label = format!("claude.transcript={}", path.display());
+    s.json(&["label", &t, &label]);
+
+    let r = read(&s, &t);
+    assert_eq!((r["how"].as_str(), r["complete"].as_bool()), (Some("transcript"), Some(true)), "{r}");
+    let text = r["text"].as_str().unwrap();
+    assert!(text.starts_with("> fix the bug\n\n⏺ Looking.\n\n⏺ Bash(cargo test)\n"), "{text}");
+    assert!(text.ends_with(&screen(&s, &t)), "then the screen: {text}");
+    assert!(screen(&s, &t).contains("wheels=0 keys="), "never scrolled");
+
+    // Asked to scroll anyway, or the transcript is gone: stitched as before.
+    assert_eq!(s.json(&["read", &t, "--lines", "200", "--stitch"])["how"], "stitched");
+    std::fs::remove_file(&path).unwrap();
+    s.json(&["label", &t, &format!("claude.transcript={}", s.root.join("gone.jsonl").display())]);
+    assert_eq!(read(&s, &t)["how"], "stitched");
+}

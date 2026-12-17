@@ -445,6 +445,13 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
     core.saw(p.caller.as_deref(), id);
     // A full-screen app keeps its history to itself: scroll it to read it.
     let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
+    if full_screen && p.lines > 0 && !p.stitch {
+        // One that names its transcript: read that instead, never touching the app.
+        if let Some(result) = from_transcript(core, id, p.lines).await {
+            core.flush_observed().await?;
+            return Ok(result);
+        }
+    }
     if full_screen && p.lines > 0 {
         let lines = p.lines.min(FINISHED_LINES);
         let result = match core.stitch(id, lines).await {
@@ -495,6 +502,20 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
     };
     core.flush_observed().await?;
     Ok(result)
+}
+
+/// A full-screen app's history from its transcript, off the core's lock and
+/// the terminal's input queue, then its screen. `None`: no usable transcript.
+async fn from_transcript(core: Ctx<'_>, id: u32, lines: usize) -> Option<ReadResult> {
+    let (path, cols) = {
+        let st = core.lock();
+        let t = st.reg.terminals.get(&id).filter(|t| t.is_live())?;
+        (crate::transcript::path(&t.labels)?, t.cols as usize)
+    };
+    let rows = tokio::task::spawn_blocking(move || crate::transcript::read(&path, lines, cols)).await.ok()?.ok()?;
+    let screen = core.lock().screens.get(&id).map(|s| crate::stitch::text(&s.screen_rows()))?;
+    let text = if rows.is_empty() { screen } else { format!("{}\n{screen}", rows.join("\n")) };
+    Some(ReadResult { text, complete: true, how: "transcript".into(), why: None })
 }
 
 async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult, RpcError> {

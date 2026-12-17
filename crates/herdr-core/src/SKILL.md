@@ -87,6 +87,9 @@ minutes and leaves the program running; use the address it prints.
 
 `hc read <t>` shows its screen. `blocked` means a person is needed: read the
 question and ask your user; don't answer permission prompts yourself.
+`hc read <t> --lines N` adds history; a full-screen agent whose
+`claude.transcript` label names its transcript gets it from that file,
+condensed (`how: "transcript"`), without being scrolled.
 `hc keys <t> ...` presses keys, `hc interrupt <t>` stops its current turn.
 `hc get <t>` shows one terminal's state, `hc attach <t>` lets a person take
 it over, `hc put <t> <file>` sends a file next to it (on its machine),

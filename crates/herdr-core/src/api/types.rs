@@ -458,6 +458,11 @@ pub struct ReadParams {
     #[arg(long, default_value_t = 0)]
     #[serde(default)]
     pub lines: usize,
+    /// A full-screen app with a transcript (label `claude.transcript`): read its
+    /// history by scrolling it anyway, not from the transcript.
+    #[arg(long)]
+    #[serde(default)]
+    pub stitch: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -465,7 +470,9 @@ pub struct ReadResult {
     pub text: String,
     /// False when part of what was asked for may be missing.
     pub complete: bool,
-    /// "screen", "history", or "stitched" (a full-screen app, read by scrolling it).
+    /// "screen", "history", "stitched" (a full-screen app, read by scrolling it),
+    /// or "transcript" (a full-screen app's history from the transcript its
+    /// `claude.transcript` label names, as condensed text, then the screen).
     pub how: String,
     /// Why it is incomplete. Only the screen: "working", "blocked" or "error"
     /// (a full-screen app is not scrolled in these states). Stitched: "gap" (it

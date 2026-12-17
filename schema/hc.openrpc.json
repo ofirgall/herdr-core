@@ -1266,7 +1266,7 @@
             "type": "boolean"
           },
           "how": {
-            "description": "\"screen\", \"history\", or \"stitched\" (a full-screen app, read by scrolling it).",
+            "description": "\"screen\", \"history\", \"stitched\" (a full-screen app, read by scrolling it),\nor \"transcript\" (a full-screen app's history from the transcript its\n`claude.transcript` label names, as condensed text, then the screen).",
             "type": "string"
           },
           "text": {
@@ -3516,6 +3516,16 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          }
+        },
+        {
+          "description": "A full-screen app with a transcript (label `claude.transcript`): read its\nhistory by scrolling it anyway, not from the transcript.",
+          "name": "stitch",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "A full-screen app with a transcript (label `claude.transcript`): read its\nhistory by scrolling it anyway, not from the transcript.",
+            "type": "boolean"
           }
         },
         {
